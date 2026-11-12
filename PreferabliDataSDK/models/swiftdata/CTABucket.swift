@@ -10,6 +10,7 @@ public final class CTABucket: Identifiable, HasIntID {
     public var updated_at: Date = Foundation.Date.now
 
     public var type: String?
+    public var dynamic_market_id: Int?
     public var name: String?
     public var desc: String?
     public var item_height: Int?

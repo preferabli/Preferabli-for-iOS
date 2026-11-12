@@ -32,6 +32,8 @@ public struct ItineraryDTO: Decodable, Sendable {
     public let duration_minutes_low: Int?
     public let duration_minutes_high: Int?
     public let distance_display: Int?
+    public let distance_display_low: Double?
+    public let distance_display_high: Double?
     public let distance_unit: String?
     public let `public`: Bool?
     public let created_at: Date?

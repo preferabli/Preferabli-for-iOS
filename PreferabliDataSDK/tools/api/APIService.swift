@@ -498,6 +498,16 @@ extension APIService {
             do {
                 let obj = try continueOrThrowJSONException(data: data)
 
+                // Validation errors (including occupied conversation turns) may
+                // arrive as a JSON string array rather than an APIError object.
+                if let messages = obj as? [String], !messages.isEmpty {
+                    throw PreferabliException(
+                        type: .APIError,
+                        message: messages.joined(separator: "\n"),
+                        code: http.statusCode
+                    )
+                }
+
                 guard let dict = obj as? [String: Any] else {
                     throw makeErr(
                         .APIError,

@@ -188,6 +188,7 @@ public class Preferabli {
     }
     
     internal func clearAllData() async throws {
+        Mixpanel.getInstance(name: "PreferabliDataSDK")?.reset()
         await api.clearUrlCache()
         await api.refreshDefaults()
 
@@ -215,6 +216,7 @@ public class Preferabli {
             keyStore.set(activeStoreFilename, forKey: "PreferabliSDK.activeStoreFilename")
         }
 
+        PreferabliTools.addSDKProperties()
         try await Storage.logoutReset()
     }
     
@@ -1724,8 +1726,10 @@ public class Preferabli {
             try await canWeContinue(needsToBeLoggedIn: false)
             Analytics.track(["event": "get_query_results"])
 
-            var components = URLComponents(string: APIEndpoints.baseUrl + "query")
-            components?.queryItems = queryItems
+            var components = URLComponents(string: APIEndpoints.baseUrl + "integrations/1/query")
+            components?.queryItems = queryItems.filter {
+                !($0.name == "collection_ids[]" && $0.value == "1")
+            }
 
             guard let endpoint = components?.url?.absoluteString else {
                 throw PreferabliException(
@@ -2563,6 +2567,11 @@ public class Preferabli {
         Storage.getKeyStore().bool(forKey: "hasLoadedMarketVenues\(market_id)")
     }
 
+    /// Includes a successfully loaded empty experience list; reset with the database keystore.
+    public func hasLoadedExperiences(market_id: Int) -> Bool {
+        Storage.getKeyStore().bool(forKey: "hasLoadedMarketExperiences\(market_id)")
+    }
+
     public func getVenues(market_id: Int) async throws -> [Int] {
         do {
             try await canWeContinue(needsToBeLoggedIn: false)
@@ -2662,6 +2671,7 @@ public class Preferabli {
                 return experienceIds
             }
             
+            Storage.getKeyStore().set(true, forKey: "hasLoadedMarketExperiences\(market_id)")
             return experienceIds
             
         } catch {
@@ -5386,6 +5396,26 @@ extension Preferabli {
 
 extension Preferabli {
 
+    /// Fetches market content, preserving the order returned by the API.
+    public func getContent(market_id: Int) async throws -> [Int] {
+        do {
+            try await canWeContinue(needsToBeLoggedIn: false)
+            let body: [ContentDTO] = try await api.getAlamo().get(
+                APIEndpoints.contents, sparams: ["market_id": market_id]
+            )
+            return try await Storage.withBackgroundContext { ctx, save in
+                for dto in body {
+                    _ = try Storage.upsertContent(from: dto, in: ctx)
+                }
+                try save()
+                return body.map(\.id)
+            }
+        } catch {
+            handleError(error: error)
+            throw error
+        }
+    }
+
     /// Fetches and stores a Content record, including children and associations present in the payload.
     /// - Returns: the content id for use with SwiftData queries.
     public func getContent(force_refresh: Bool = false, content_id: Int) async throws -> Int {
@@ -5605,6 +5635,7 @@ extension Preferabli {
                     )
                 }
 
+                try Storage.finalizeItineraryRelationships(in: ctx)
                 try save()
             }
 
@@ -5663,6 +5694,7 @@ extension Preferabli {
                     in: ctx
                 )
 
+                try Storage.finalizeItineraryRelationships(in: ctx)
                 try save()
                 return itineraries.map(\.id)
             }
@@ -5730,6 +5762,7 @@ extension Preferabli {
                         in: ctx
                     )
 
+                    try Storage.finalizeItineraryRelationships(in: ctx)
                     try save()
                     Storage.getKeyStore().set(
                         Date(),

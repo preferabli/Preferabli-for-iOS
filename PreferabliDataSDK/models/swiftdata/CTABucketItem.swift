@@ -28,6 +28,12 @@ public final class CTABucketItem: Identifiable, HasIntID, HasImage {
     public var badge_placement: String?
     
     @Relationship(deleteRule: .nullify) public var primary_image: Media?
+    @Relationship(deleteRule: .nullify) public var itinerary: Itinerary?
+    @Relationship(deleteRule: .nullify) public var content: ContentItem?
+
+    public var displayImage: Media? {
+        content?.primary_media ?? primary_image
+    }
     
     @Relationship(deleteRule: .cascade, inverse: \CTABucketItemAssociation.item)
     public var bucket_item_associations: [CTABucketItemAssociation] = []
@@ -41,7 +47,7 @@ public final class CTABucketItem: Identifiable, HasIntID, HasImage {
     }
 
     public func getImage(width: Int, height: Int, quality: Int) -> URL? {
-        PreferabliTools.getImageUrl(media: primary_image, width: width, height: height, quality: quality)
+        PreferabliTools.getImageUrl(media: displayImage, width: width, height: height, quality: quality)
     }
 
     public func getPlaceholderImage() -> String? { nil }

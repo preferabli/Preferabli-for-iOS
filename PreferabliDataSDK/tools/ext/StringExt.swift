@@ -128,9 +128,21 @@ public enum HTMLInlineLinkAttribute: AttributedStringKey {
     public static let name = "preferabli.htmlInlineLink"
 }
 
+/// Optional anchor presentation; unknown or absent styles use the default link appearance.
+public enum HTMLInlineLinkStyleAttribute: AttributedStringKey {
+    public typealias Value = String
+    public static let name = "preferabli.htmlInlineLinkStyle"
+}
+
 public enum HTMLBlockAttribute: AttributedStringKey {
     public typealias Value = String
     public static let name = "preferabli.htmlBlock"
+}
+
+/// One-based nesting depth on a list marker; renderers use it for hanging indents.
+public enum HTMLListDepthAttribute: AttributedStringKey {
+    public typealias Value = Int
+    public static let name = "preferabli.htmlListDepth"
 }
 
 private enum HTMLListType {
@@ -176,6 +188,7 @@ extension String {
         var currentBlock: String?
         var currentHeading: HTMLHeadingLevel?
         var currentLinkURL: URL?
+        var currentLinkStyle: String?
         var listStack: [HTMLListType] = []
         var listItemDepth = 0
 
@@ -209,50 +222,34 @@ extension String {
             return piece
         }
 
-        func trailingNewlineCount() -> Int {
-            result.characters
-                .reversed()
-                .prefix { $0.isNewline }
-                .count
-        }
+        // Resolve adjacent block boundaries once, when visible content arrives.
+        // Source indentation/newlines must never add to these layout separators.
+        var pendingNewlines = 0
+        var pendingSpace = false
+        var followsHeading = false
 
         func appendNewline() {
-            guard !result.characters.isEmpty else {
-                return
-            }
-
-            guard trailingNewlineCount() == 0 else {
-                return
-            }
-
-            result.append(
-                makePiece(
-                    "\n",
-                    font: regularFont
-                )
-            )
+            pendingNewlines = max(pendingNewlines, 1)
+            pendingSpace = false
         }
 
         func appendParagraphBreak() {
+            pendingNewlines = max(pendingNewlines, followsHeading ? 1 : 2)
+            pendingSpace = false
+        }
+
+        func flushSpacing() {
+            defer { followsHeading = false }
             guard !result.characters.isEmpty else {
+                pendingNewlines = 0
+                pendingSpace = false
                 return
             }
-
-            let currentTrailingNewlines = trailingNewlineCount()
-
-            guard currentTrailingNewlines < 2 else {
-                return
+            if pendingNewlines > 0 {
+                result.append(makePiece(String(repeating: "\n", count: pendingNewlines), font: regularFont))
             }
-
-            result.append(
-                makePiece(
-                    String(
-                        repeating: "\n",
-                        count: 2 - currentTrailingNewlines
-                    ),
-                    font: regularFont
-                )
-            )
+            pendingNewlines = 0
+            pendingSpace = false
         }
 
         func appendListItemPrefix() {
@@ -260,17 +257,14 @@ extension String {
                 appendNewline()
             }
 
-            let indentation = String(
-                repeating: "    ",
-                count: max(0, listStack.count - 1)
-            )
+            flushSpacing()
 
             let prefix: String
 
             if let lastIndex = listStack.indices.last {
                 switch listStack[lastIndex] {
                 case .unordered:
-                    prefix = "\(indentation)• "
+                    prefix = "•\t"
 
                 case .ordered(let currentNumber):
                     let nextNumber = currentNumber + 1
@@ -279,24 +273,15 @@ extension String {
                         currentNumber: nextNumber
                     )
 
-                    prefix = "\(indentation)\(nextNumber). "
+                    prefix = "\(nextNumber).\t"
                 }
             } else {
-                prefix = "• "
+                prefix = "•\t"
             }
 
-            result.append(
-                makePiece(
-                    prefix,
-                    font: regularFont
-                )
-            )
-        }
-
-        func trimTrailingNewlines() {
-            while result.characters.last?.isNewline == true {
-                result.characters.removeLast()
-            }
+            var marker = makePiece(prefix, font: regularFont)
+            marker[HTMLListDepthAttribute.self] = max(1, listStack.count)
+            result.append(marker)
         }
 
         func parsedTag(from token: String) -> (
@@ -341,8 +326,9 @@ extension String {
             )
         }
 
-        func hyperlinkURL(from anchorTag: String) -> URL? {
-            let pattern = #"\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#
+        func anchorAttribute(_ name: String, from anchorTag: String) -> String? {
+            let pattern = #"\s"# + NSRegularExpression.escapedPattern(for: name)
+                + #"\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#
 
             guard let regex = try? NSRegularExpression(
                 pattern: pattern,
@@ -363,8 +349,6 @@ extension String {
                 return nil
             }
 
-            var href: String?
-
             for captureIndex in 1..<match.numberOfRanges {
                 let captureRange = match.range(at: captureIndex)
 
@@ -378,16 +362,15 @@ extension String {
                     continue
                 }
 
-                href = String(anchorTag[swiftRange])
-                break
+                return String(anchorTag[swiftRange]).htmlEntityDecoded
             }
 
-            guard let href else {
-                return nil
-            }
+            return nil
+        }
 
+        func hyperlinkURL(from anchorTag: String) -> URL? {
+            guard let href = anchorAttribute("href", from: anchorTag) else { return nil }
             let decodedHref = href
-                .htmlEntityDecoded
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             guard
@@ -474,12 +457,16 @@ extension String {
                 case "tagline", "quote":
                     currentBlock = nil
                     appendParagraphBreak()
-                    if !tag.isClosing { currentBlock = tag.name }
+                    if !tag.isClosing {
+                        flushSpacing()
+                        currentBlock = tag.name
+                    }
 
                 case "divider":
                     if !tag.isClosing {
                         currentBlock = nil
                         appendParagraphBreak()
+                        flushSpacing()
                         currentBlock = "divider"
                         result.append(makePiece("\u{FFFC}", font: regularFont))
                         currentBlock = nil
@@ -524,46 +511,35 @@ extension String {
                 case "a":
                     if tag.isClosing {
                         currentLinkURL = nil
+                        currentLinkStyle = nil
                     } else {
                         currentLinkURL = hyperlinkURL(
                             from: token
                         )
+                        let style = anchorAttribute("data-style", from: token)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        currentLinkStyle = style == "chevron" ? style : nil
                     }
 
-                case "h1":
+                case "h1", "h2", "h3":
                     if tag.isClosing {
                         currentHeading = nil
-                        appendParagraphBreak()
+                        // Keep a heading close to its body, even with a <p> wrapper.
+                        followsHeading = true
+                        appendNewline()
                     } else {
-                        if !result.characters.isEmpty {
-                            appendParagraphBreak()
+                        // CMS fragments can omit </ul> before a new section.
+                        // A heading outside a list item starts a fresh section.
+                        if listItemDepth == 0 {
+                            listStack.removeAll()
                         }
-
-                        currentHeading = .h1
-                    }
-
-                case "h2":
-                    if tag.isClosing {
-                        currentHeading = nil
+                        followsHeading = false
                         appendParagraphBreak()
-                    } else {
-                        if !result.characters.isEmpty {
-                            appendParagraphBreak()
+                        switch tag.name {
+                        case "h1": currentHeading = .h1
+                        case "h2": currentHeading = .h2
+                        default: currentHeading = .h3
                         }
-
-                        currentHeading = .h2
-                    }
-
-                case "h3":
-                    if tag.isClosing {
-                        currentHeading = nil
-                        appendParagraphBreak()
-                    } else {
-                        if !result.characters.isEmpty {
-                            appendParagraphBreak()
-                        }
-
-                        currentHeading = .h3
                     }
 
                 case "br":
@@ -582,28 +558,25 @@ extension String {
                         }
                     }
 
-                case "ul":
+                case "ul", "ol":
                     if tag.isClosing {
                         if !listStack.isEmpty {
                             listStack.removeLast()
                         }
-
-                        appendParagraphBreak()
-                    } else {
-                        listStack.append(.unordered)
-                    }
-
-                case "ol":
-                    if tag.isClosing {
-                        if !listStack.isEmpty {
-                            listStack.removeLast()
+                        // Nested lists stay within the parent item's flow.
+                        if listStack.isEmpty {
+                            listItemDepth = 0
+                            appendParagraphBreak()
+                        } else {
+                            appendNewline()
                         }
-
-                        appendParagraphBreak()
                     } else {
-                        listStack.append(
-                            .ordered(currentNumber: 0)
-                        )
+                        if listStack.isEmpty {
+                            appendParagraphBreak()
+                        } else {
+                            appendNewline()
+                        }
+                        listStack.append(tag.name == "ul" ? .unordered : .ordered(currentNumber: 0))
                     }
 
                 case "li":
@@ -629,14 +602,25 @@ extension String {
                 return
             }
 
+            // HTML whitespace is collapsible, including pretty-printed source
+            // between tags. Explicit <br> and block tags control line breaks.
             let decodedText = token.htmlEntityDecoded
-
-            guard !decodedText.isEmpty else {
-                return
+                .replacingOccurrences(of: #"[ \t\r\n\f]+"#, with: " ", options: .regularExpression)
+            var visibleText = decodedText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if decodedText.first == " ", pendingNewlines == 0 {
+                pendingSpace = true
             }
+            guard !visibleText.isEmpty else { return }
+            // Keep inline spaces in the styled piece so a link containing bold
+            // spans remains one continuous link in the app's link renderer.
+            if pendingNewlines == 0, pendingSpace, !result.characters.isEmpty,
+               result.characters.last?.isWhitespace != true {
+                visibleText = " " + visibleText
+            }
+            flushSpacing()
 
             var piece = makePiece(
-                decodedText,
+                visibleText,
                 font: selectedFont()
             )
 
@@ -652,12 +636,12 @@ extension String {
                 piece.link = currentLinkURL
                 piece.foregroundColor = baseColor
                 piece[HTMLInlineLinkAttribute.self] = true
+                piece[HTMLInlineLinkStyleAttribute.self] = currentLinkStyle
             }
 
             result.append(piece)
+            pendingSpace = decodedText.last == " "
         }
-
-        trimTrailingNewlines()
 
         return result
     }

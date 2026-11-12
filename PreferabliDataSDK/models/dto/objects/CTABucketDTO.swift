@@ -36,6 +36,7 @@ public struct CTABucketDTO: Decodable, Sendable {
     let item_height: Int?
     let item_corner_radius: Int?
     let type: String?
+    let dynamic_market_id: Int?
     let deeplink_url: String?
     let bucket_item_associations: [CTABucketItemAssociationDTO]?
     let created_at: Date?
@@ -46,7 +47,7 @@ public struct CTABucketItemAssociationDTO: Decodable, Sendable {
     let id: Int
     public let status: String?
     let order: Int?
-    let item: CTABucketItemDTO
+    let item: CTABucketItemDTO?
     let created_at: Date?
     let updated_at: Date?
 }
@@ -73,4 +74,6 @@ public struct CTABucketItemDTO: Decodable, Sendable {
     public let created_at: Date?
     public let updated_at: Date?
     public let primary_image: MediaDTO?
+    public let itinerary: ItineraryDTO?
+    public let content: ContentDTO?
 }

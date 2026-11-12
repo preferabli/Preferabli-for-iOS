@@ -58,6 +58,11 @@ public final class GenAIMessage: HasIntID, HasTimestamps {
     @Transient public var shouldShowPostText = false
     @Transient public var shouldShowProductOptions = true
     
+    // Local delivery bookkeeping; nil means a server-confirmed (or legacy) row.
+    // Optional fields allow existing chat stores to migrate without dropping history.
+    public var localSendState: String? = nil
+    public var localRequestText: String? = nil
+
     // local only
     public var isTombstoned: Bool = false
 

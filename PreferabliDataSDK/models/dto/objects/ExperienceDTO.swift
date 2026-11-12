@@ -55,6 +55,7 @@ public struct ExperienceDTO: Decodable, Sendable {
     public let reservations_provider: String?
     public let preferabli_image_url: String?
     public let is_booking_link_external: Bool?
+    public let direct_to_booking: Bool?
 
     public let operation_hours_normal: [ExperienceOperationHoursNormalDTO]?
     public let experience_prices: [ExperiencePriceDTO]?
@@ -93,6 +94,7 @@ public struct ExperienceDTO: Decodable, Sendable {
         case reservation_type
         case show_upgrade
         case is_booking_link_external
+        case direct_to_booking
         case stripe_product_id
         case terms_and_conditions
         case unit_label

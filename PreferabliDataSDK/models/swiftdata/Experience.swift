@@ -60,6 +60,7 @@ public final class Experience: HasIntID, HasImage {
     public var reservations_provider: String?
     public var preferabli_image_url: String?
     public var is_booking_link_external: Bool?
+    public var direct_to_booking: Bool?
     
     // local only
     public var isTombstoned: Bool = false

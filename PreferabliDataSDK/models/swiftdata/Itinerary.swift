@@ -22,6 +22,9 @@ public final class Itinerary: HasIntID, HasTimestamps, HasImage {
     public var created_at: Date = Foundation.Date.now
     public var updated_at: Date = Foundation.Date.now
 
+    /// Kept separate from created_at's historical local-insertion default.
+    public var server_created_at: Date?
+
     public var name: String?
     public var type: String?
 
@@ -48,6 +51,12 @@ public final class Itinerary: HasIntID, HasTimestamps, HasImage {
     public var duration_minutes_low: Int?
     public var duration_minutes_high: Int?
     public var distance_display: Int?
+    public var distance_display_low: Double?
+    public var distance_display_high: Double?
+
+    public var resolvedDistanceDisplay: Double? {
+        distance_display_high ?? distance_display_low ?? distance_display.map(Double.init)
+    }
     public var distance_unit: String?
     public var `public`: Bool = true
 

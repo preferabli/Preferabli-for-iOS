@@ -95,6 +95,17 @@ public enum Storage {
         }
     }
 
+    /// Keep synchronous read-modify-save imports on one executor. Separate contexts
+    /// inserting the same unique graph concurrently can leave required relationships
+    /// empty during SwiftData's conflict reconciliation (NSCocoaErrorDomain 1560).
+    private actor BackgroundContextWriter {
+        func perform<T: Sendable>(_ body: @Sendable () throws -> T) rethrows -> T {
+            try body()
+        }
+    }
+
+    private static let backgroundContextWriter = BackgroundContextWriter()
+
     private static let _logoutRegistry = _LogoutRegistry()
 
     public static func beginLogoutCancellation() async {
@@ -376,22 +387,25 @@ public enum Storage {
                 throw CancellationError()
             }
 
-            let ctx = ModelContext(container)
-            ctx.autosaveEnabled = false
-
-            let save: () throws -> Void = {
+            let result = try await backgroundContextWriter.perform {
                 try Task.checkCancellation()
+                let ctx = ModelContext(container)
+                ctx.autosaveEnabled = false
 
-                if !allowDuringLogout, Storage.isLogoutSyncFlagSet() {
-                    throw CancellationError()
+                let save: () throws -> Void = {
+                    try Task.checkCancellation()
+
+                    if !allowDuringLogout, Storage.isLogoutSyncFlagSet() {
+                        throw CancellationError()
+                    }
+
+                    try BetaDeepLinkStorage.save(ctx)
+
+                    try Task.checkCancellation()
                 }
 
-                try BetaDeepLinkStorage.save(ctx)
-
-                try Task.checkCancellation()
+                return try body(ctx, save)
             }
-
-            let result = try body(ctx, save)
 
             try Task.checkCancellation()
 
@@ -573,6 +587,14 @@ public enum Storage {
     }
     
     internal static func resetDatabaseKeystore() {
+        // These codes describe Affiliate records in the database being discarded.
+        // Anonymous sessions cannot reload them through authenticated bootstrap;
+        // signed-in sessions restore them after getAffiliates saves the records.
+        // Keep pendingAffiliateMigrationCodes so account migration can still retry.
+        let keyStore = Storage.getKeyStore()
+        keyStore.removeObject(forKey: "affiliateCodes")
+        keyStore.removeObject(forKey: "mostRecentAffiliateCode")
+
         for key in Storage.getKeyStore().dictionaryRepresentation().keys {
             if key.starts(with: "hasLoaded") {
                 Storage.getKeyStore().set(false, forKey: key)
@@ -581,6 +603,10 @@ public enum Storage {
                 Storage.getKeyStore().set(nil, forKey: key)
             }
         }
+        NotificationCenter.default.post(
+            name: .preferabliAffiliateCodesDidChange,
+            object: nil
+        )
     }
     
     public nonisolated static func isKeyPresentInKeyStore(key: String) -> Bool {
@@ -796,6 +822,17 @@ extension Storage {
         in ctx: ModelContext
     ) throws -> T? {
         guard let id else { return nil }
+        // A repeated reference in one import must reuse its unsaved instance.
+        // Fetch limits and pending relationship changes must not cause a second
+        // model with the same unique ID to be inserted and merged at save.
+        if let pending = ctx.insertedModelsArray.lazy.compactMap({ $0 as? T })
+            .first(where: { $0.id == id && !$0.isDeleted }) {
+            return pending
+        }
+        if let pending = ctx.changedModelsArray.lazy.compactMap({ $0 as? T })
+            .first(where: { $0.id == id && !$0.isDeleted }) {
+            return pending
+        }
         var fd = FetchDescriptor<T>(predicate: T.predicate(forID: id))
         fd.fetchLimit = 1
         return try ctx.fetch(fd).first
@@ -809,10 +846,7 @@ extension Storage {
         in ctx: ModelContext,
         makeNew: () -> T
     ) throws -> T {
-        var fd = FetchDescriptor<T>(predicate: T.predicate(forID: id))
-        fd.fetchLimit = 1
-
-        if let existing = try ctx.fetch(fd).first {
+        if let existing = try fetchById(type, id: id, in: ctx) {
             return existing
         }
 

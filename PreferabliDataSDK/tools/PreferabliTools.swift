@@ -220,8 +220,40 @@ public class PreferabliTools {
         let display_name = Storage.getKeyStore().object(forKey: "displayName") as? String
         let isTeamPreferabli = Storage.getKeyStore().bool(forKey: "isTeamPreferabli")
         
-        if (id != 0) {
-            Mixpanel.getInstance(name: "PreferabliDataSDK")?.identify(distinctId: String(id))
+        let mixpanel = Mixpanel.getInstance(name: "PreferabliDataSDK")
+        let isUser = Preferabli.isPreferabliUserLoggedIn()
+        let identity = id == 0 ? nil : (isUser ? String(id) : "customer:\(id)")
+        let keyStore = Storage.getKeyStore()
+        let previous = keyStore.string(forKey: "sdk_analytics_identity")
+        // Include legacy numeric IDs when migrating existing installations.
+        let legacyIdentified = mixpanel.map { Int($0.distinctId) != nil } ?? false
+        if (previous != nil && previous != identity) ||
+            (previous == nil && legacyIdentified && mixpanel?.distinctId != identity) {
+            mixpanel?.reset()
+        }
+        mixpanel?.registerSuperProperties([
+            "CLIENT_INTERFACE": keyStore.string(forKey: "CLIENT_INTERFACE") ?? "",
+            "INTEGRATION_ID": keyStore.integer(forKey: "INTEGRATION_ID")
+        ])
+        if let identity {
+            keyStore.set(identity, forKey: "sdk_analytics_identity")
+        } else {
+            keyStore.removeObject(forKey: "sdk_analytics_identity")
+        }
+
+        if let identity {
+            mixpanel?.identify(distinctId: identity)
+            if isUser {
+                let firstName = keyStore.string(forKey: "firstName")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let lastName = keyStore.string(forKey: "lastName")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let fullName = [firstName, lastName].filter { !$0.isEmpty }.joined(separator: " ")
+                let name = fullName.isEmpty ? (display_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : fullName
+                mixpanel?.people.set(properties: [
+                    "$name": name,
+                    "$first_name": firstName,
+                    "$last_name": lastName
+                ])
+            }
             Mixpanel.getInstance(name: "PreferabliDataSDK")?.people.set(properties: [(Preferabli.isPreferabliUserLoggedIn() ? "user_id" : "customer_id") : id, "is_team_preferabli" : isTeamPreferabli])
             
             if (!email.isEmptyOrWhitespace) {

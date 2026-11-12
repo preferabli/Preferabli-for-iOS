@@ -521,6 +521,7 @@ extension Storage {
         if experience.collection_id != dto.collection_id { experience.collection_id = dto.collection_id }
         if experience.preferabli_image_url != dto.preferabli_image_url { experience.preferabli_image_url = dto.preferabli_image_url }
         if experience.is_booking_link_external != dto.is_booking_link_external { experience.is_booking_link_external = dto.is_booking_link_external }
+        if experience.direct_to_booking != dto.direct_to_booking { experience.direct_to_booking = dto.direct_to_booking }
         // inside Storage.upsertExperience(...)
         if experience.isTombstoned {
             experience.isTombstoned = false
@@ -2034,12 +2035,15 @@ extension Storage {
         if r.name != dto.name { r.name = dto.name }
         if r.desc != dto.description { r.desc = dto.description }
         if r.type != dto.type { r.type = dto.type }
+        if r.dynamic_market_id != dto.dynamic_market_id { r.dynamic_market_id = dto.dynamic_market_id }
         if r.item_width != dto.item_width { r.item_width = dto.item_width }
         if r.item_height != dto.item_height { r.item_height = dto.item_height }
         if r.item_corner_radius != dto.item_corner_radius { r.item_corner_radius = dto.item_corner_radius }
         if r.deeplink_url != dto.deeplink_url { r.deeplink_url = dto.deeplink_url }
         if let associations = dto.bucket_item_associations {
-            let keepIDs = Set(associations.map(\.id))
+            // In-progress associations can have no item. Hide any cached version
+            // as well, while continuing to import the rest of the bucket.
+            let keepIDs = Set(associations.filter { $0.item != nil }.map(\.id))
 
             for oldAssociation in r.bucket_item_associations where !keepIDs.contains(oldAssociation.id) {
                 oldAssociation.isTombstoned = true
@@ -2047,9 +2051,10 @@ extension Storage {
 
             for associationDTO in associations {
                 try checkCancelled()
+                guard let itemDTO = associationDTO.item else { continue }
 
                 let item = try upsertCTABucketItem(
-                    from: associationDTO.item,
+                    from: itemDTO,
                     in: ctx
                 )
 
@@ -2169,6 +2174,14 @@ extension Storage {
             if b.title != dto.title { b.title = dto.title }
             if b.desc != dto.description { b.desc = dto.description }
             if b.subtext != dto.subtext { b.subtext = dto.subtext }
+            let itinerary = try dto.itinerary.map { itineraryDTO in
+                let market = try fetchById(Market.self, id: itineraryDTO.market_id, in: ctx)
+                return try upsertItinerary(from: itineraryDTO, market: market, in: ctx)
+            }
+            let content = try dto.content.map { try upsertContent(from: $0, in: ctx) }
+            try checkCancelledBeforeRelationshipWrite()
+            if b.itinerary !== itinerary { b.itinerary = itinerary }
+            if b.content !== content { b.content = content }
             b.created_at = dto.created_at ?? b.created_at
             b.updated_at = dto.updated_at ?? b.updated_at
             // Primary image
@@ -2207,6 +2220,8 @@ extension Storage {
                 in: ctx
             )
         }
+
+        try finalizeItineraryRelationships(in: ctx)
 
         let keepIDs = Set(responseDTOs.map { $0.id })
 
@@ -3010,6 +3025,7 @@ extension Storage {
             ctx.insert(message)
         }
 
+        message.localSendState = nil
         message.sessionId = dto.sessionId ?? fallbackSessionId ?? message.sessionId
         if message.transactionId != dto.transactionId { message.transactionId = dto.transactionId }
         if message.source != dto.source { message.source = dto.source }
@@ -3922,6 +3938,45 @@ extension Storage {
 
 extension Storage {
 
+    /// Finalize shared venue relationships once the entire itinerary response has
+    /// been imported, before SwiftData reconciles inverse relationships at save.
+    nonisolated static func finalizeItineraryRelationships(in ctx: ModelContext) throws {
+        try finalizeItineraryTraitRelationships(in: ctx)
+    }
+
+    /// Rebuild both sides from the join rows' stable foreign keys, retaining saved
+    /// and tombstoned rows as well as the current response's pending inserts.
+    nonisolated private static func finalizeItineraryTraitRelationships(in ctx: ModelContext) throws {
+        try checkCancelled()
+
+        let pendingLinks = (ctx.insertedModelsArray + ctx.changedModelsArray)
+            .compactMap { $0 as? VenueMarketTrait }
+        let traitIDs = Array(Set(pendingLinks.map(\.trait_id)))
+        guard !traitIDs.isEmpty else { return }
+
+        let traitsByID = try fetchExistingMarketTraits(ids: traitIDs, in: ctx)
+        let chunkSize = 500
+        for start in stride(from: 0, to: traitIDs.count, by: chunkSize) {
+            try checkCancelled()
+            let chunk = Array(traitIDs[start..<min(start + chunkSize, traitIDs.count)])
+            let links = try ctx.fetch(FetchDescriptor<VenueMarketTrait>(
+                predicate: #Predicate { chunk.contains($0.trait_id) }
+            ))
+            let linksByTrait = Dictionary(grouping: links, by: \.trait_id)
+
+            for traitID in chunk {
+                try checkCancelledBeforeRelationshipWrite()
+                guard let trait = traitsByID[traitID] else { continue }
+                let traitLinks = linksByTrait[traitID] ?? []
+                for link in traitLinks {
+                    try checkCancelledBeforeRelationshipWrite()
+                    link.trait = trait
+                }
+                trait.venue_market_traits = traitLinks
+            }
+        }
+    }
+
     // MARK: - Itinerary collection
 
     /// Treats the market itinerary endpoint as the source of truth for public
@@ -4014,6 +4069,7 @@ extension Storage {
         guard !ancestorItineraryIDs.contains(dto.id) else { return itinerary }
         let itineraryAncestors = ancestorItineraryIDs.union([dto.id])
 
+        if let createdAt = dto.created_at { itinerary.server_created_at = createdAt }
         itinerary.created_at = dto.created_at ?? itinerary.created_at
         itinerary.updated_at = dto.updated_at ?? itinerary.updated_at
         if itinerary.name != dto.name { itinerary.name = dto.name }
@@ -4036,7 +4092,13 @@ extension Storage {
         if itinerary.badge_text_color_hex != dto.badge_text_color_hex { itinerary.badge_text_color_hex = dto.badge_text_color_hex }
         if itinerary.badge_color_hex_primary != dto.badge_color_hex_primary { itinerary.badge_color_hex_primary = dto.badge_color_hex_primary }
         if itinerary.badge_color_hex_secondary != dto.badge_color_hex_secondary { itinerary.badge_color_hex_secondary = dto.badge_color_hex_secondary }
-        if itinerary.color_hex_primary != dto.color_hex_primary { itinerary.color_hex_primary = dto.color_hex_primary }
+        // Embedded itinerary references can omit their card color. Importing a
+        // parent guide/itinerary must not erase a color loaded from full detail.
+        // Root payloads remain authoritative, including clearing the color.
+        if (ancestorItineraryIDs.isEmpty || dto.color_hex_primary != nil),
+           itinerary.color_hex_primary != dto.color_hex_primary {
+            itinerary.color_hex_primary = dto.color_hex_primary
+        }
         if itinerary.text_color_hex != dto.text_color_hex { itinerary.text_color_hex = dto.text_color_hex }
         if itinerary.duration_minutes_low != dto.duration_minutes_low {
             itinerary.duration_minutes_low = dto.duration_minutes_low
@@ -4044,6 +4106,8 @@ extension Storage {
         if itinerary.duration_minutes_high != dto.duration_minutes_high {
             itinerary.duration_minutes_high = dto.duration_minutes_high
         }
+        itinerary.distance_display_low = dto.distance_display_low
+        itinerary.distance_display_high = dto.distance_display_high
         if itinerary.distance_display != dto.distance_display {
             itinerary.distance_display = dto.distance_display
         }
@@ -4472,14 +4536,13 @@ extension Storage {
 
         let resolvedVenue: Venue?
         if let venueDTO = dto.venue {
-            if let upsertedVenue = try upsertVenue(from: venueDTO, in: ctx) {
-                resolvedVenue = upsertedVenue
+            // Embedded destinations are references/previews. Reuse the complete
+            // cached venue instead of rewriting its shared relationship graph
+            // while Explore is displaying it. Only hydrate a missing destination.
+            if let existingVenue = try Storage.fetchById(Venue.self, id: venueDTO.id, in: ctx) {
+                resolvedVenue = existingVenue
             } else {
-                resolvedVenue = try Storage.fetchById(
-                    Venue.self,
-                    id: venueDTO.id,
-                    in: ctx
-                )
+                resolvedVenue = try upsertVenue(from: venueDTO, in: ctx)
             }
         } else {
             resolvedVenue = nil
@@ -4504,34 +4567,24 @@ extension Storage {
                 in: ctx
             )
 
-            let requestedVenueID = experienceDTO.preferabli_venue_id
-            let venueFromDTO = try Storage.fetchById(
+            if let existingExperience {
+                // The experience endpoint owns cached experience details. A
+                // lightweight itinerary reference must not rebuild that graph.
+                resolvedExperience = existingExperience
+            } else if let venue = try Storage.fetchById(
                 Venue.self,
-                id: requestedVenueID,
+                id: experienceDTO.preferabli_venue_id,
                 in: ctx
-            )
-
-            let existingVenue: Venue?
-            if let requestedVenueID {
-                existingVenue = existingExperience?.venue.id == requestedVenueID
-                    ? existingExperience?.venue
-                    : nil
-            } else {
-                existingVenue = existingExperience?.venue
-            }
-
-            let venue = venueFromDTO ?? existingVenue
-
-            if let venue {
+            ) {
                 resolvedExperience = try upsertExperience(
                     from: experienceDTO,
                     venue: venue,
                     in: ctx
                 )
             } else {
-                // Preserve an already-hydrated relationship if this lightweight payload does
-                // not include enough information to create the required Experience -> Venue link.
-                resolvedExperience = existingExperience
+                // Keep the foreign key for a later detail load, without creating
+                // an experience that lacks its required venue relationship.
+                resolvedExperience = nil
             }
         } else {
             resolvedExperience = try Storage.fetchById(
