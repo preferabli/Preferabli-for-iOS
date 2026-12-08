@@ -124,6 +124,15 @@ final class UserSessionBootstrapper {
 
                 _ = try await preferabli.getProfile()
 
+                // A missing profile flag alone is not a confirmed negative. Ratings
+                // must also have loaded because profile eligibility requires five ratings.
+                let ratingsID = BuiltInCollection.ratings.resolveCollectionId() ?? 0
+                let ratingsLoaded = ratingsID > 0 && Storage.getKeyStore().bool(
+                    forKey: "hasLoaded\(BuiltInCollection.ratings.namespace)#\(ratingsID)"
+                )
+                preferabli.loadState.hasResolvedTasteProfileState =
+                    Preferabli.userHasTasteProfile() || ratingsLoaded
+
                 await preferabli.profileStatsCoordinator.ensureStatsReady(
                     forceRefreshProfile: false,
                     forceRefreshRatings: false,
@@ -241,6 +250,7 @@ final class UserSessionBootstrapper {
     func reset(preferabli: Preferabli) {
         AffiliateRefreshGate.reset()
         sessionBootstrappedOnce = false
+        preferabli.loadState.hasResolvedTasteProfileState = false
         sessionBootstrapTask?.cancel()
         sessionBootstrapTask = nil
         ratingsObserverTask?.cancel()

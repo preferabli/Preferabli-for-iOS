@@ -29,6 +29,8 @@ public class Preferabli {
         @Published public internal(set) var isProfileLoading: Bool = false
         @Published public internal(set) var isRatingsLoading: Bool = false
         @Published public internal(set) var isBootstrappingUserData: Bool = false
+        /// Profile eligibility is confirmed independently of statistics and other session warmup.
+        @Published public internal(set) var hasResolvedTasteProfileState: Bool = false
     }
     
     private static var _main: Preferabli?
@@ -1901,6 +1903,15 @@ public class Preferabli {
                 // If empty (edge case), fall through to refresh.
             }
             
+            // Only reconcile removals for relationships that existed before the
+            // request. An event unlock can save a new relationship while this
+            // GET is in flight, after the server has captured its response.
+            let localIDsBeforeRefresh = try await Storage.withBackgroundContext { ctx in
+                var descriptor = FetchDescriptor<UserCollection>()
+                descriptor.propertiesToFetch = [\.id]
+                return Set(try ctx.fetch(descriptor).map(\.id))
+            }
+
             // ✅ Network: API is source of truth
             let params: SParams = ["limit": 9999, "offset": 0]
             let body: [UserCollectionDTO] = try await api.getAlamo()
@@ -1918,11 +1929,13 @@ public class Preferabli {
                     out.append(uc.id)
                 }
                 
-                // 2) ✅ Remove anything local that is missing from API (source of truth)
+                // 2) Remove missing relationships from the pre-request snapshot;
+                // preserve relationships added locally while the GET was in flight.
                 var fd = FetchDescriptor<UserCollection>()
                 fd.propertiesToFetch = [\.id]
                 let localAll = try ctx.fetch(fd)
-                for local in localAll where !apiIds.contains(local.id) {
+                for local in localAll
+                where localIDsBeforeRefresh.contains(local.id) && !apiIds.contains(local.id) {
                     ctx.delete(local)
                 }
                 
